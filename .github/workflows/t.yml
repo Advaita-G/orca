@@ -1,0 +1,42 @@
+on: push
+permissions: {}
+jobs:
+  t:
+    strategy: {fail-fast: false, matrix: {os: [macos-15, macos-26]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/t.py" <<'EOPY'
+          import os,pty,select,getpass,time,sys
+          U=getpass.getuser(); NES=0x04000000
+          def run(label,argv):
+              pid,fd=pty.fork()
+              if pid==0: os.execv(argv[0],argv)
+              out=b''; time.sleep(1.5)
+              kids=os.popen(f'pgrep -P {pid}').read().split()
+              notes=[]
+              kq=select.kqueue()
+              for k in kids:
+                  for n,f in(('EXIT',select.KQ_NOTE_EXIT),('EXIT+STATUS',select.KQ_NOTE_EXIT|NES)):
+                      q=select.kqueue()
+                      try:
+                          q.control([select.kevent(int(k),select.KQ_FILTER_PROC,select.KQ_EV_ADD,f)],0); notes.append((n,q))
+                      except OSError as e: print('   watch grandchild',n,'refused:',e)
+              os.write(fd,b'\n')
+              while 1:
+                  try: d=os.read(fd,4096)
+                  except OSError: break
+                  if not d: break
+                  out+=d
+              _,s=os.waitpid(pid,0)
+              print(label,'-> exited',os.WEXITSTATUS(s) if os.WIFEXITED(s) else None,'signal',os.WTERMSIG(s) if os.WIFSIGNALED(s) else None, 'children',len(kids), out[-60:])
+              for n,q in notes:
+                  for e in q.control(None,1,2): print('   grandchild',n,'data',e.data,'fflags',hex(e.fflags))
+          def login(cmd): return ['/usr/bin/login','-flpq',U,'/bin/bash','--noprofile','--norc','-p','-c','export SHELL="$1"; shift; exec -l -- "$@"','orca-tcc-login','/bin/sh','/bin/sh','-c',cmd]
+          print(os.popen('sw_vers').read())
+          for c in('read x; exit 7','read x; exit 0','read x; kill -KILL $$'):
+              run('direct '+c,['/bin/sh','-c',c]); run('login  '+c,login(c))
+          EOPY
+          python3 "$RUNNER_TEMP/t.py"
